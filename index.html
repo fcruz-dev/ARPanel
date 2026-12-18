@@ -7,11 +7,15 @@
 <link rel="modulepreload" href="lib/controller.js">
 <style>
 html,body{margin:0;height:100%;background:#000;overflow:hidden;font:16px system-ui,sans-serif;color:#fff}
+[hidden]{display:none!important}
 video,canvas{position:fixed;inset:0;width:100%;height:100%}
 video{object-fit:cover}
 #ui{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
 #go{padding:16px 32px;font-size:18px;border:0;border-radius:30px;background:#fff;color:#000}
-#fs{position:fixed;top:12px;right:12px;z-index:3;padding:10px 14px;border:0;border-radius:20px;background:rgba(0,0,0,.55);color:#fff;font-size:14px}
+#fs{position:fixed;top:12px;right:12px;z-index:3;width:44px;height:44px;padding:10px;border:0;border-radius:50%;background:rgba(0,0,0,.5)}
+#fs svg{width:24px;height:24px;fill:none;stroke:#fff;stroke-width:2.5;stroke-linecap:round}
+#zoom{position:fixed;inset:0;z-index:4;background:rgba(0,0,0,.9);display:flex;align-items:center;justify-content:center}
+#zoom>*{max-width:100%;max-height:100%}
 #msg{position:fixed;bottom:24px;left:0;right:0;text-align:center;text-shadow:0 1px 3px #000;padding:0 16px}
 </style>
 </head>
@@ -19,7 +23,8 @@ video{object-fit:cover}
 <video id="v" playsinline muted hidden></video>
 <canvas id="c"></canvas>
 <div id="ui"><button id="go">Iniciar AR</button></div>
-<button id="fs" hidden>⛶ Pantalla completa</button>
+<button id="fs" hidden aria-label="Pantalla completa"><svg viewBox="0 0 24 24"><path id="fsi" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+<div id="zoom" hidden></div>
 <div id="msg"></div>
 <script type="module">
 import {C as Controller} from './lib/controller.js';
@@ -29,14 +34,14 @@ const DIR='posts/', EXT=['mp4','webm','jpg','jpeg','png','webp'];
 
 // ---------- Panel: lee la carpeta posts/ (perfil.jpg, nombre.txt, 1..6 como imagen o video) ----------
 const PC=document.createElement('canvas'); PC.width=1024; PC.height=920;
-const px=PC.getContext('2d'); let name=['',''], items=[], dirty=true;
+const px=PC.getContext('2d'); let name=['',''], ig='', items=[], dirty=true;
 const media=src=>new Promise(r=>{
   if(/\.(mp4|webm)$/.test(src)){const v=document.createElement('video');Object.assign(v,{muted:true,loop:true,autoplay:true,playsInline:true,src});v.onerror=()=>r(null);v.play().catch(()=>{});return r(v)}
   const i=new Image();i.onload=()=>r(i);i.onerror=()=>r(null);i.src=src});
 const find=async n=>{for(const e of EXT){const u=DIR+n+'.'+e;if((await fetch(u,{method:'HEAD'}).catch(()=>0))?.ok)return media(u)}return null};
 async function loadData(){
   const t=await fetch(DIR+'nombre.txt').then(r=>r.ok?r.text():'').catch(()=>'');
-  name=t.trim().split('\n'); items=await Promise.all(['perfil',1,2,3,4,5,6].map(find)); dirty=true;
+  name=t.trim().split('\n'); ig=(t.match(/@([\w.]+)/)||[])[1]; items=await Promise.all(['perfil',1,2,3,4,5,6].map(find)); dirty=true;
 }
 const W=i=>i.videoWidth??i.width, H=i=>i.videoHeight??i.height;
 function cover(i,x,y,w,h){if(i.play&&i.readyState<2)return;const s=Math.min(W(i)/w,H(i)/h);px.drawImage(i,(W(i)-w*s)/2,(H(i)-h*s)/2,w*s,h*s,x,y,w,h)}
@@ -90,11 +95,27 @@ async function start(){
   const c=$('c'), [gl,uM]=initGL(c);
   // Del espacio del marcador (unidades = ancho del marcador, centro en el marcador) a la imagen
   const S=mw*SIZE, R=PC.height/PC.width;
-  const post=[S,0,0,0, 0,S*R,0,0, 0,0,1,0, mw/2,mh/2,mw*LIFT,1];
   const P=ctl.getProjectionMatrix(), near=P[14]/(P[10]-1), far=P[14]/(P[10]+1);
   await ctl.dummyRun(v); ctl.processVideo(v);
   msg('Apunta la cámara al lobo');
-  let proj, w0=0, h0=0;
+  let proj, w0=0, h0=0, ang=null, ux, uy, un, ctr;
+  // Toque: rayo desde la cámara al plano del panel
+  c.addEventListener('click',e=>{
+    if(!world) return;
+    const dir=[(e.clientX/innerWidth*2-1)/proj[0], (1-e.clientY/innerHeight*2)/proj[5], -1];
+    const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2], k=dot(ctr,un)/dot(dir,un);
+    if(!(k>0)) return;
+    const h=dir.map((v,i)=>v*k-ctr[i]), lx=dot(h,ux)/S+.5, ly=.5-dot(h,uy)/(S*R);
+    if(lx<0||lx>1||ly<0||ly>1) return;
+    const X=lx*1024, Y=ly*920, T=300, G=24, X0=(1024-3*T-2*G)/2;
+    if(Y<240){ if(ig) open('https://www.instagram.com/'+ig+'/','_blank'); return }
+    const col=Math.floor((X-X0)/(T+G)), row=Math.floor((Y-260)/(T+G));
+    if(col<0||col>2||row<0||row>1) return;
+    const it=items[row*3+col+1]; if(!it) return;
+    const z=$('zoom'), el=it.play?Object.assign(document.createElement('video'),{src:it.src,muted:true,loop:true,autoplay:true,playsInline:true,controls:true}):Object.assign(new Image(),{src:it.src});
+    z.replaceChildren(el); z.hidden=false;
+  });
+  $('zoom').onclick=e=>{if(e.target.id==='zoom'||e.target.tagName==='IMG'){$('zoom').hidden=true;$('zoom').replaceChildren()}};
   requestAnimationFrame(function f(){
     requestAnimationFrame(f);
     const cw=innerWidth, ch=innerHeight;
@@ -105,7 +126,17 @@ async function start(){
     }
     if(dirty||items.some(m=>m?.play)){dirty=false;drawPanel();gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,PC)}
     gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
-    if(world){gl.uniformMatrix4fv(uM,false,mul(proj,mul(world,post)));gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
+    if(world){
+      // Panel sobre el plano del marcador, girado para que quede derecho respecto a la pantalla
+      const X=[world[0],world[1],world[2]], Y=[world[4],world[5],world[6]], N=[world[8],world[9],world[10]];
+      const t=Math.atan2(Y[1],X[1]);                        // dirección "arriba" de la pantalla, en el plano del marcador
+      ang=ang==null?t:ang+Math.atan2(Math.sin(t-ang),Math.cos(t-ang))*.15;   // suavizado
+      const c=Math.cos(ang), s=Math.sin(ang);
+      ux=[0,1,2].map(i=>s*X[i]-c*Y[i]); uy=[0,1,2].map(i=>c*X[i]+s*Y[i]); un=N;
+      ctr=[0,1,2].map(i=>world[i]*mw/2+world[4+i]*mh/2+world[12+i]+N[i]*mw*LIFT);
+      const m=[...ux.map(v=>v*S),0, ...uy.map(v=>v*S*R),0, ...N,0, ...ctr,1];
+      gl.uniformMatrix4fv(uM,false,mul(proj,m)); gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    }
   });
 }
 
@@ -119,7 +150,7 @@ if(d.fullscreenEnabled||d.webkitFullscreenEnabled){
     else Promise.resolve((d.documentElement.requestFullscreen||d.documentElement.webkitRequestFullscreen).call(d.documentElement))
       .then(()=>screen.orientation?.lock?.('portrait')).catch(()=>{});
   };
-  const upd=()=>fs.textContent=isFs()?'✕ Salir de pantalla completa':'⛶ Pantalla completa';
+  const upd=()=>$('fsi').setAttribute('d',isFs()?'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5':'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5');
   d.addEventListener('fullscreenchange',upd); d.addEventListener('webkitfullscreenchange',upd);
 }
 $('go').onclick=()=>start().catch(e=>msg('No se pudo iniciar: '+(e?.message||e)+'. Abre el sitio por HTTPS y permite la cámara.'));
