@@ -16,6 +16,7 @@ video{object-fit:cover}
 #fs svg{width:24px;height:24px;fill:none;stroke:#fff;stroke-width:2.5;stroke-linecap:round}
 #zoom{position:fixed;inset:0;z-index:4;background:rgba(0,0,0,.9);display:flex;align-items:center;justify-content:center}
 #zoom>*{max-width:100%;max-height:100%}
+#aim{position:fixed;left:50%;top:50%;width:120px;height:120px;margin:-60px 0 0 -60px;border:2px dashed rgba(255,255,255,.7);border-radius:50%;pointer-events:none}
 #msg{position:fixed;bottom:24px;left:0;right:0;text-align:center;text-shadow:0 1px 3px #000;padding:0 16px}
 </style>
 </head>
@@ -25,11 +26,15 @@ video{object-fit:cover}
 <div id="ui"><button id="go">Iniciar AR</button></div>
 <button id="fs" hidden aria-label="Pantalla completa"><svg viewBox="0 0 24 24"><path id="fsi" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
 <div id="zoom" hidden></div>
+<div id="aim" hidden></div>
 <div id="msg"></div>
 <script type="module">
 import {C as Controller} from './lib/controller.js';
 const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t;
+const aim=on=>{$('aim').hidden=!on;msg(on?'Centra el lobo en el círculo':'')};
 const SIZE=2.4, LIFT=.03;  // ancho del panel (1 = ancho del marcador) y altura sobre la mesa
+// Cámara en alta resolución: el lobo se ve con más píxeles y se detecta desde más lejos
+const CAM={video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}},audio:false};
 const DIR='posts/', EXT=['mp4','webm','mov','MP4','MOV','jpg','jpeg','png','webp','JPG','JPEG','PNG'];
 
 // ---------- Panel: lee la carpeta posts/ (perfil.jpg, nombre.txt, 1..6 como imagen o video) ----------
@@ -84,20 +89,30 @@ function initGL(c){
 async function start(){
   items.forEach(m=>m?.play?.().catch(()=>{}));
   const v=$('v');
-  v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+  v.srcObject=await navigator.mediaDevices.getUserMedia(CAM);
   v.hidden=false; await v.play();
   $('ui').remove(); msg('Cargando…');
   const iw=v.width=v.videoWidth, ih=v.height=v.videoHeight;  // MindAR lee video.width/height
   v.addEventListener('resize',()=>{if(v.videoWidth!==iw)location.reload()});  // al girar el teléfono
   let world=null;
-  const ctl=new Controller({inputWidth:iw,inputHeight:ih,maxTrack:1,onUpdate:d=>{if(d.type==='updateMatrix'){world=d.worldMatrix;msg(world?'':'Apunta la cámara al lobo')}}});
+  const ctl=new Controller({inputWidth:iw,inputHeight:ih,maxTrack:1,onUpdate:d=>{if(d.type==='updateMatrix'){world=d.worldMatrix;aim(!world)}}});
   const {dimensions:[[mw,mh]]}=await ctl.addImageTargets('target.mind');
   const c=$('c'), [gl,uM]=initGL(c);
   // Del espacio del marcador (unidades = ancho del marcador, centro en el marcador) a la imagen
   const S=mw*SIZE, R=PC.height/PC.width;
   const P=ctl.getProjectionMatrix(), near=P[14]/(P[10]-1), far=P[14]/(P[10]+1);
   await ctl.dummyRun(v); ctl.processVideo(v);
-  msg('Apunta la cámara al lobo');
+  // Al salir de la página (otra app, otra pestaña, pantalla apagada) se apaga la cámara; al volver se reanuda
+  const off=()=>{ctl.stopProcessVideo(); v.srcObject?.getTracks().forEach(t=>t.stop()); v.srcObject=null; world=null; items.forEach(m=>m?.pause?.())};
+  document.addEventListener('visibilitychange',async()=>{
+    if(document.hidden) return off();
+    try{
+      v.srcObject=await navigator.mediaDevices.getUserMedia(CAM); await v.play();
+      items.forEach(m=>m?.play?.().catch(()=>{})); setTimeout(()=>ctl.processVideo(v),300);
+    }catch(e){msg('Toca para reactivar la cámara');addEventListener('click',()=>location.reload(),{once:true})}
+  });
+  addEventListener('pagehide',off);
+  aim(true);
   let proj, w0=0, h0=0, ang=null, ux, uy, un, ctr;
   // Toque: rayo desde la cámara al plano del panel
   c.addEventListener('click',e=>{
