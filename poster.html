@@ -48,7 +48,7 @@ async function start(){
   v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
   v.hidden=false; await v.play();
   $('ui').remove(); msg('Cargando…');
-  const iw=v.videoWidth, ih=v.videoHeight;
+  const iw=v.width=v.videoWidth, ih=v.height=v.videoHeight;  // MindAR lee video.width/height
   let world=null;
   const ctl=new Controller({inputWidth:iw,inputHeight:ih,maxTrack:1,onUpdate:d=>{if(d.type==='updateMatrix'){world=d.worldMatrix;msg(world?'':'Apunta la cámara al lobo')}}});
   const {dimensions:[[mw,mh]]}=await ctl.addImageTargets('target.mind');

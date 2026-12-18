@@ -11,6 +11,7 @@ video,canvas{position:fixed;inset:0;width:100%;height:100%}
 video{object-fit:cover}
 #ui{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
 #go{padding:16px 32px;font-size:18px;border:0;border-radius:30px;background:#fff;color:#000}
+#fs{position:fixed;top:12px;right:12px;z-index:3;padding:10px 14px;border:0;border-radius:20px;background:rgba(0,0,0,.55);color:#fff;font-size:14px}
 #msg{position:fixed;bottom:24px;left:0;right:0;text-align:center;text-shadow:0 1px 3px #000;padding:0 16px}
 </style>
 </head>
@@ -18,6 +19,7 @@ video{object-fit:cover}
 <video id="v" playsinline muted hidden></video>
 <canvas id="c"></canvas>
 <div id="ui"><button id="go">Iniciar AR</button></div>
+<button id="fs" hidden>⛶ Pantalla completa</button>
 <div id="msg"></div>
 <script type="module">
 import {C as Controller} from './lib/controller.js';
@@ -29,15 +31,15 @@ const DIR='posts/', EXT=['mp4','webm','jpg','jpeg','png','webp'];
 const PC=document.createElement('canvas'); PC.width=1024; PC.height=920;
 const px=PC.getContext('2d'); let name=['',''], items=[], dirty=true;
 const media=src=>new Promise(r=>{
-  if(/\.(mp4|webm)$/.test(src)){const v=document.createElement('video');Object.assign(v,{muted:true,loop:true,playsInline:true,preload:'auto',src});v.oncanplay=()=>r(v);v.onerror=()=>r(null);return}
+  if(/\.(mp4|webm)$/.test(src)){const v=document.createElement('video');Object.assign(v,{muted:true,loop:true,autoplay:true,playsInline:true,src});v.onerror=()=>r(null);v.play().catch(()=>{});return r(v)}
   const i=new Image();i.onload=()=>r(i);i.onerror=()=>r(null);i.src=src});
-const find=async n=>{for(const e of EXT){const u=DIR+n+'.'+e;if((await fetch(u,{method:'HEAD'})).ok)return media(u)}return null};
+const find=async n=>{for(const e of EXT){const u=DIR+n+'.'+e;if((await fetch(u,{method:'HEAD'}).catch(()=>0))?.ok)return media(u)}return null};
 async function loadData(){
   const t=await fetch(DIR+'nombre.txt').then(r=>r.ok?r.text():'').catch(()=>'');
   name=t.trim().split('\n'); items=await Promise.all(['perfil',1,2,3,4,5,6].map(find)); dirty=true;
 }
-const W=i=>i.videoWidth||i.width, H=i=>i.videoHeight||i.height;
-function cover(i,x,y,w,h){const s=Math.min(W(i)/w,H(i)/h);px.drawImage(i,(W(i)-w*s)/2,(H(i)-h*s)/2,w*s,h*s,x,y,w,h)}
+const W=i=>i.videoWidth??i.width, H=i=>i.videoHeight??i.height;
+function cover(i,x,y,w,h){if(i.play&&i.readyState<2)return;const s=Math.min(W(i)/w,H(i)/h);px.drawImage(i,(W(i)-w*s)/2,(H(i)-h*s)/2,w*s,h*s,x,y,w,h)}
 function rr(x,y,w,h,r){px.beginPath();px.roundRect(x,y,w,h,r)}
 function drawPanel(){
   px.clearRect(0,0,1024,920);
@@ -75,12 +77,13 @@ function initGL(c){
 }
 
 async function start(){
-  items.forEach(m=>m?.play?.());
+  items.forEach(m=>m?.play?.().catch(()=>{}));
   const v=$('v');
   v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
   v.hidden=false; await v.play();
   $('ui').remove(); msg('Cargando…');
-  const iw=v.videoWidth, ih=v.videoHeight;
+  const iw=v.width=v.videoWidth, ih=v.height=v.videoHeight;  // MindAR lee video.width/height
+  v.addEventListener('resize',()=>{if(v.videoWidth!==iw)location.reload()});  // al girar el teléfono
   let world=null;
   const ctl=new Controller({inputWidth:iw,inputHeight:ih,maxTrack:1,onUpdate:d=>{if(d.type==='updateMatrix'){world=d.worldMatrix;msg(world?'':'Apunta la cámara al lobo')}}});
   const {dimensions:[[mw,mh]]}=await ctl.addImageTargets('target.mind');
@@ -107,6 +110,18 @@ async function start(){
 }
 
 loadData();
+// Pantalla completa (Android y escritorio; el iPhone no lo permite en páginas web)
+const fs=$('fs'), d=document, isFs=()=>d.fullscreenElement||d.webkitFullscreenElement;
+if(d.fullscreenEnabled||d.webkitFullscreenEnabled){
+  fs.hidden=false;
+  fs.onclick=()=>{
+    if(isFs()) (d.exitFullscreen||d.webkitExitFullscreen).call(d);
+    else Promise.resolve((d.documentElement.requestFullscreen||d.documentElement.webkitRequestFullscreen).call(d.documentElement))
+      .then(()=>screen.orientation?.lock?.('portrait')).catch(()=>{});
+  };
+  const upd=()=>fs.textContent=isFs()?'✕ Salir de pantalla completa':'⛶ Pantalla completa';
+  d.addEventListener('fullscreenchange',upd); d.addEventListener('webkitfullscreenchange',upd);
+}
 $('go').onclick=()=>start().catch(e=>msg('No se pudo iniciar: '+(e?.message||e)+'. Abre el sitio por HTTPS y permite la cámara.'));
 if(!isSecureContext) msg('Abre este sitio por HTTPS para usar la cámara.');
 </script>
