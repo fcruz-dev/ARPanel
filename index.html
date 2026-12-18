@@ -22,8 +22,38 @@ video{object-fit:cover}
 <script type="module">
 import {C as Controller} from './lib/controller.js';
 const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t;
-const img=new Image(); img.src='img.jpg';
-const SIZE=1, LIFT=.05;   // ancho de la imagen (1 = ancho del marcador) y separación sobre el marcador
+const SIZE=1.6, LIFT=.05;  // ancho del panel (1 = ancho del marcador) y separación sobre el marcador
+const DIR='posts/', EXT=['mp4','webm','jpg','jpeg','png','webp'];
+
+// ---------- Panel: lee la carpeta posts/ (perfil.jpg, nombre.txt, 1..6 como imagen o video) ----------
+const PC=document.createElement('canvas'); PC.width=1024; PC.height=920;
+const px=PC.getContext('2d'); let name=['',''], items=[], dirty=true;
+const media=src=>new Promise(r=>{
+  if(/\.(mp4|webm)$/.test(src)){const v=document.createElement('video');Object.assign(v,{muted:true,loop:true,playsInline:true,preload:'auto',src});v.oncanplay=()=>r(v);v.onerror=()=>r(null);return}
+  const i=new Image();i.onload=()=>r(i);i.onerror=()=>r(null);i.src=src});
+const find=async n=>{for(const e of EXT){const u=DIR+n+'.'+e;if((await fetch(u,{method:'HEAD'})).ok)return media(u)}return null};
+async function loadData(){
+  const t=await fetch(DIR+'nombre.txt').then(r=>r.ok?r.text():'').catch(()=>'');
+  name=t.trim().split('\n'); items=await Promise.all(['perfil',1,2,3,4,5,6].map(find)); dirty=true;
+}
+const W=i=>i.videoWidth||i.width, H=i=>i.videoHeight||i.height;
+function cover(i,x,y,w,h){const s=Math.min(W(i)/w,H(i)/h);px.drawImage(i,(W(i)-w*s)/2,(H(i)-h*s)/2,w*s,h*s,x,y,w,h)}
+function rr(x,y,w,h,r){px.beginPath();px.roundRect(x,y,w,h,r)}
+function drawPanel(){
+  px.clearRect(0,0,1024,920);
+  px.fillStyle='rgba(15,15,20,.85)'; rr(0,0,1024,920,40); px.fill();
+  px.save(); px.beginPath(); px.arc(130,120,80,0,7); px.clip();
+  px.fillStyle='#444'; px.fill(); if(items[0]) cover(items[0],50,40,160,160); px.restore();
+  px.strokeStyle='#e1306c'; px.lineWidth=6; px.beginPath(); px.arc(130,120,86,0,7); px.stroke();
+  px.fillStyle='#fff'; px.font='bold 64px system-ui,sans-serif'; px.fillText(name[0]||'',250,112,740);
+  px.fillStyle='#bbb'; px.font='38px system-ui,sans-serif'; px.fillText(name[1]||'',250,170,740);
+  const T=300, G=24, X0=(1024-3*T-2*G)/2;
+  for(let k=0;k<6;k++){
+    const x=X0+(k%3)*(T+G), y=260+(k/3|0)*(T+G), m=items[k+1];
+    px.save(); rr(x,y,T,T,18); px.clip(); px.fillStyle='#333'; px.fillRect(x,y,T,T);
+    if(m) cover(m,x,y,T,T); px.restore();
+  }
+}
 
 // a*b, matrices 4x4 column-major
 function mul(a,b){const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o}
@@ -38,12 +68,14 @@ function initGL(c){
   gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-.5,-.5,.5,-.5,-.5,.5,.5,.5]),gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
   gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
-  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,img);
+  
   for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D,k,v);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
   return [gl,gl.getUniformLocation(p,'m')];
 }
 
 async function start(){
+  items.forEach(m=>m?.play?.());
   const v=$('v');
   v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
   v.hidden=false; await v.play();
@@ -54,7 +86,7 @@ async function start(){
   const {dimensions:[[mw,mh]]}=await ctl.addImageTargets('target.mind');
   const c=$('c'), [gl,uM]=initGL(c);
   // Del espacio del marcador (unidades = ancho del marcador, centro en el marcador) a la imagen
-  const S=mw*SIZE, R=img.naturalHeight/img.naturalWidth;
+  const S=mw*SIZE, R=PC.height/PC.width;
   const post=[S,0,0,0, 0,S*R,0,0, 0,0,1,0, mw/2,mh/2,mw*LIFT,1];
   const P=ctl.getProjectionMatrix(), near=P[14]/(P[10]-1), far=P[14]/(P[10]+1);
   await ctl.dummyRun(v); ctl.processVideo(v);
@@ -68,12 +100,14 @@ async function start(){
       const fy=P[5]*(iw/ih>cw/ch?1:cw/iw*ih/ch);   // ajuste por object-fit:cover del video
       proj=[fy*ch/cw,0,0,0, 0,fy,0,0, 0,0,(far+near)/(near-far),-1, 0,0,2*far*near/(near-far),0];
     }
+    if(dirty||items.some(m=>m?.play)){dirty=false;drawPanel();gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,PC)}
     gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
     if(world){gl.uniformMatrix4fv(uM,false,mul(proj,mul(world,post)));gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
   });
 }
 
-$('go').onclick=()=>img.decode().then(start).catch(e=>msg('No se pudo iniciar: '+(e?.message||e)+'. Abre el sitio por HTTPS y permite la cámara.'));
+loadData();
+$('go').onclick=()=>start().catch(e=>msg('No se pudo iniciar: '+(e?.message||e)+'. Abre el sitio por HTTPS y permite la cámara.'));
 if(!isSecureContext) msg('Abre este sitio por HTTPS para usar la cámara.');
 </script>
 </body>

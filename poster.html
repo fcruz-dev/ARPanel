@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>AR</title>
+<link rel="modulepreload" href="lib/controller.js">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font:16px system-ui,sans-serif;color:#fff}
+video,canvas{position:fixed;inset:0;width:100%;height:100%}
+video{object-fit:cover}
+#ui{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+#go{padding:16px 32px;font-size:18px;border:0;border-radius:30px;background:#fff;color:#000}
+#msg{position:fixed;bottom:24px;left:0;right:0;text-align:center;text-shadow:0 1px 3px #000;padding:0 16px}
+</style>
+</head>
+<body>
+<video id="v" playsinline muted hidden></video>
+<canvas id="c"></canvas>
+<div id="ui"><button id="go">Iniciar AR</button></div>
+<div id="msg"></div>
+<script type="module">
+import {C as Controller} from './lib/controller.js';
+const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t;
+const img=new Image(); img.src='img.jpg';
+const SIZE=1, LIFT=.05;   // ancho de la imagen (1 = ancho del marcador) y separación sobre el marcador
+
+// a*b, matrices 4x4 column-major
+function mul(a,b){const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o}
+
+function initGL(c){
+  const gl=c.getContext('webgl',{alpha:true,antialias:true}), p=gl.createProgram();
+  const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);gl.attachShader(p,o)};
+  sh(gl.VERTEX_SHADER,'attribute vec2 p;uniform mat4 m;varying vec2 u;void main(){u=vec2(p.x+.5,.5-p.y);gl_Position=m*vec4(p,0,1);}');
+  sh(gl.FRAGMENT_SHADER,'precision mediump float;uniform sampler2D t;varying vec2 u;void main(){gl_FragColor=texture2D(t,u);}');
+  gl.linkProgram(p); gl.useProgram(p);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-.5,-.5,.5,-.5,-.5,.5,.5,.5]),gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,img);
+  for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D,k,v);
+  return [gl,gl.getUniformLocation(p,'m')];
+}
+
+async function start(){
+  const v=$('v');
+  v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+  v.hidden=false; await v.play();
+  $('ui').remove(); msg('Cargando…');
+  const iw=v.videoWidth, ih=v.videoHeight;
+  let world=null;
+  const ctl=new Controller({inputWidth:iw,inputHeight:ih,maxTrack:1,onUpdate:d=>{if(d.type==='updateMatrix'){world=d.worldMatrix;msg(world?'':'Apunta la cámara al lobo')}}});
+  const {dimensions:[[mw,mh]]}=await ctl.addImageTargets('target.mind');
+  const c=$('c'), [gl,uM]=initGL(c);
+  // Del espacio del marcador (unidades = ancho del marcador, centro en el marcador) a la imagen
+  const S=mw*SIZE, R=img.naturalHeight/img.naturalWidth;
+  const post=[S,0,0,0, 0,S*R,0,0, 0,0,1,0, mw/2,mh/2,mw*LIFT,1];
+  const P=ctl.getProjectionMatrix(), near=P[14]/(P[10]-1), far=P[14]/(P[10]+1);
+  await ctl.dummyRun(v); ctl.processVideo(v);
+  msg('Apunta la cámara al lobo');
+  let proj, w0=0, h0=0;
+  requestAnimationFrame(function f(){
+    requestAnimationFrame(f);
+    const cw=innerWidth, ch=innerHeight;
+    if(cw!==w0||ch!==h0){
+      w0=cw;h0=ch; c.width=cw*devicePixelRatio|0; c.height=ch*devicePixelRatio|0; gl.viewport(0,0,c.width,c.height);
+      const fy=P[5]*(iw/ih>cw/ch?1:cw/iw*ih/ch);   // ajuste por object-fit:cover del video
+      proj=[fy*ch/cw,0,0,0, 0,fy,0,0, 0,0,(far+near)/(near-far),-1, 0,0,2*far*near/(near-far),0];
+    }
+    gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
+    if(world){gl.uniformMatrix4fv(uM,false,mul(proj,mul(world,post)));gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
+  });
+}
+
+$('go').onclick=()=>img.decode().then(start).catch(e=>msg('No se pudo iniciar: '+(e?.message||e)+'. Abre el sitio por HTTPS y permite la cámara.'));
+if(!isSecureContext) msg('Abre este sitio por HTTPS para usar la cámara.');
+</script>
+</body>
+</html>

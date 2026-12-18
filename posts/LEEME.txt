@@ -1,0 +1,9 @@
+Carpeta del panel AR. Reemplaza los archivos con los mismos nombres y haz commit + push.
+
+perfil.jpg   foto de perfil (cuadrada)
+nombre.txt   línea 1: nombre, línea 2: texto de abajo
+1 a 6        los posts: 1.jpg, 2.png, 3.mp4, etc. (fila de arriba 1-2-3, abajo 4-5-6)
+
+Formatos: jpg, jpeg, png, webp, mp4, webm. Si un número no existe, queda el cuadro gris.
+Videos: se reproducen en silencio y en loop; mejor cortos y livianos (720p, menos de 5 MB).
+Si hay dos archivos con el mismo número, se usa el video.
