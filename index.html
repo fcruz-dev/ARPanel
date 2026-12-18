@@ -4,132 +4,76 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <title>AR</title>
+<link rel="modulepreload" href="lib/controller.js">
 <style>
 html,body{margin:0;height:100%;background:#000;overflow:hidden;font:16px system-ui,sans-serif;color:#fff}
 video,canvas{position:fixed;inset:0;width:100%;height:100%}
 video{object-fit:cover}
-#ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center}
+#ui{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
 #go{padding:16px 32px;font-size:18px;border:0;border-radius:30px;background:#fff;color:#000}
-#msg{position:fixed;bottom:24px;left:0;right:0;text-shadow:0 1px 3px #000;padding:0 16px}
-#aim{display:none;width:20px;height:20px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 3px #000}
-.on #go{display:none}.xr #aim{display:block}
+#msg{position:fixed;bottom:24px;left:0;right:0;text-align:center;text-shadow:0 1px 3px #000;padding:0 16px}
 </style>
 </head>
 <body>
 <video id="v" playsinline muted hidden></video>
 <canvas id="c"></canvas>
-<div id="ui"><button id="go">Iniciar AR</button><div id="aim"></div><div id="msg"></div></div>
-<script>
-'use strict';
-const $=id=>document.getElementById(id), ui=$('ui'), msg=t=>$('msg').textContent=t;
+<div id="ui"><button id="go">Iniciar AR</button></div>
+<div id="msg"></div>
+<script type="module">
+import {C as Controller} from './lib/controller.js';
+const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t;
 const img=new Image(); img.src='img.jpg';
-const H=1.2, DIST=2;             // alto de la imagen (m) y distancia inicial (m)
-let gl, prog, uM, W=H, pos=null, yaw=0;
+const SIZE=1, LIFT=.05;   // ancho de la imagen (1 = ancho del marcador) y separación sobre el marcador
 
-function initGL(canvas, xr){
-  gl=canvas.getContext('webgl',{alpha:true,antialias:true,xrCompatible:xr});
-  const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);gl.attachShader(prog,o)};
-  prog=gl.createProgram();
+// a*b, matrices 4x4 column-major
+function mul(a,b){const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o}
+
+function initGL(c){
+  const gl=c.getContext('webgl',{alpha:true,antialias:true}), p=gl.createProgram();
+  const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);gl.attachShader(p,o)};
   sh(gl.VERTEX_SHADER,'attribute vec2 p;uniform mat4 m;varying vec2 u;void main(){u=vec2(p.x+.5,.5-p.y);gl_Position=m*vec4(p,0,1);}');
   sh(gl.FRAGMENT_SHADER,'precision mediump float;uniform sampler2D t;varying vec2 u;void main(){gl_FragColor=texture2D(t,u);}');
-  gl.linkProgram(prog); gl.useProgram(prog);
-  uM=gl.getUniformLocation(prog,'m');
+  gl.linkProgram(p); gl.useProgram(p);
   gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-.5,-.5,.5,-.5,-.5,.5,.5,.5]),gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
   gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,img);
   for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D,k,v);
-  W=H*img.naturalWidth/img.naturalHeight;
+  return [gl,gl.getUniformLocation(p,'m')];
 }
 
-// a*b, matrices 4x4 column-major
-function mul(a,b){const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o}
-
-// Coloca la imagen frente a la cámara (cam = posición, f = dirección hacia adelante)
-function place(cam,f,y){
-  const l=Math.hypot(f[0],f[2])||1;
-  pos=[cam[0]+f[0]/l*DIST, y??cam[1], cam[2]+f[2]/l*DIST];
-  yaw=Math.atan2(cam[0]-pos[0],cam[2]-pos[2]);   // mirando hacia la cámara
-}
-
-function draw(proj,view,t){
-  const c=Math.cos(yaw),s=Math.sin(yaw), b=Math.sin(t/900)*.02; // leve flotación
-  const model=[c*W,0,-s*W,0, 0,H,0,0, s,0,c,0, pos[0],pos[1]+b,pos[2],1];
-  gl.uniformMatrix4fv(uM,false,mul(proj,mul(view,model)));
-  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
-}
-
-// ---------- WebXR (Android/Chrome): anclaje real en el espacio ----------
-async function startXR(){
-  const s=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['local'],optionalFeatures:['hit-test','dom-overlay'],domOverlay:{root:ui}});
-  initGL($('c'),true);
-  const layer=new XRWebGLLayer(s,gl); s.updateRenderState({baseLayer:layer});
-  const ref=await s.requestReferenceSpace('local');
-  let hitSrc=null, hit=null, last=null;
-  s.requestReferenceSpace('viewer').then(v=>s.requestHitTestSource?.({space:v})).then(h=>hitSrc=h).catch(()=>{});
-  s.addEventListener('select',()=>{
-    if(hit){const p=hit.transform.position; pos=[p.x,p.y+H/2+.1,p.z]; const c=last.transform.position; yaw=Math.atan2(c.x-p.x,c.z-p.z)}
-    else if(last) placeFrom(last.transform);
-  });
-  s.addEventListener('end',()=>location.reload());
-  const placeFrom=T=>{const m=T.matrix,p=T.position;place([p.x,p.y,p.z],[-m[8],0,-m[10]])};
-  ui.className='on xr'; msg('Toca la pantalla para mover la imagen al punto del centro');
-  s.requestAnimationFrame(function f(t,fr){
-    s.requestAnimationFrame(f);
-    const pose=fr.getViewerPose(ref); if(!pose) return;
-    last=pose;
-    if(hitSrc){const r=fr.getHitTestResults(hitSrc); hit=r.length?r[0].getPose(ref):null}
-    if(!pos) placeFrom(pose.transform);
-    gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
-    gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-    for(const v of pose.views){const vp=layer.getViewport(v); gl.viewport(vp.x,vp.y,vp.width,vp.height); draw(v.projectionMatrix,v.transform.inverse.matrix,t)}
-  });
-}
-
-// ---------- Alternativa (iPhone y otros): cámara + giroscopio ----------
-async function startCam(perm){
-  await perm;
+async function start(){
   const v=$('v');
-  v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}},audio:false});
+  v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
   v.hidden=false; await v.play();
-  const c=$('c'); initGL(c,false);
-  let q=[0,0,0,1], got=false;
-  addEventListener('deviceorientation',e=>{
-    if(e.alpha==null) return; got=true;
-    const r=Math.PI/180, x=e.beta*r/2, y=e.alpha*r/2, z=-e.gamma*r/2, o=-(screen.orientation?.angle??window.orientation??0)*r/2;
-    const [c1,c2,c3,s1,s2,s3]=[Math.cos(x),Math.cos(y),Math.cos(z),Math.sin(x),Math.sin(y),Math.sin(z)];
-    let a=[s1*c2*c3+c1*s2*s3, c1*s2*c3-s1*c2*s3, c1*c2*s3-s1*s2*c3, c1*c2*c3+s1*s2*s3]; // Euler YXZ
-    a=qm(a,[-Math.SQRT1_2,0,0,Math.SQRT1_2]);   // cámara mirando por la parte trasera
-    q=qm(a,[0,0,Math.sin(o),Math.cos(o)]);      // orientación de pantalla
-  });
-  const fwd=()=>{const [x,y,z,w]=q;return[-2*(x*z+w*y),0,-(1-2*(x*x+y*y))]};
-  addEventListener('click',()=>place([0,0,0],fwd()));
-  ui.className='on'; msg('Toca la pantalla para traer la imagen al frente');
-  requestAnimationFrame(function f(t){
+  $('ui').remove(); msg('Cargando…');
+  const iw=v.videoWidth, ih=v.videoHeight;
+  let world=null;
+  const ctl=new Controller({inputWidth:iw,inputHeight:ih,maxTrack:1,onUpdate:d=>{if(d.type==='updateMatrix'){world=d.worldMatrix;msg(world?'':'Apunta la cámara al lobo')}}});
+  const {dimensions:[[mw,mh]]}=await ctl.addImageTargets('target.mind');
+  const c=$('c'), [gl,uM]=initGL(c);
+  // Del espacio del marcador (unidades = ancho del marcador, centro en el marcador) a la imagen
+  const S=mw*SIZE, R=img.naturalHeight/img.naturalWidth;
+  const post=[S,0,0,0, 0,S*R,0,0, 0,0,1,0, mw/2,mh/2,mw*LIFT,1];
+  const P=ctl.getProjectionMatrix(), near=P[14]/(P[10]-1), far=P[14]/(P[10]+1);
+  await ctl.dummyRun(v); ctl.processVideo(v);
+  msg('Apunta la cámara al lobo');
+  let proj, w0=0, h0=0;
+  requestAnimationFrame(function f(){
     requestAnimationFrame(f);
-    const w=innerWidth*devicePixelRatio|0, h=innerHeight*devicePixelRatio|0;
-    if(c.width!==w||c.height!==h){c.width=w;c.height=h;gl.viewport(0,0,w,h)}
-    if(!pos&&(got||t>1500)) place([0,0,0],fwd());
-    if(!pos) return;
-    const k=1/Math.tan(Math.PI/6), n=.05, fa=100, asp=w/h;   // FOV vertical 60°
-    const proj=[k/asp,0,0,0, 0,k,0,0, 0,0,(fa+n)/(n-fa),-1, 0,0,2*fa*n/(n-fa),0];
-    const [x,y,z,ww]=[-q[0],-q[1],-q[2],q[3]];               // vista = rotación inversa
-    const view=[1-2*(y*y+z*z),2*(x*y+ww*z),2*(x*z-ww*y),0, 2*(x*y-ww*z),1-2*(x*x+z*z),2*(y*z+ww*x),0, 2*(x*z+ww*y),2*(y*z-ww*x),1-2*(x*x+y*y),0, 0,0,0,1];
+    const cw=innerWidth, ch=innerHeight;
+    if(cw!==w0||ch!==h0){
+      w0=cw;h0=ch; c.width=cw*devicePixelRatio|0; c.height=ch*devicePixelRatio|0; gl.viewport(0,0,c.width,c.height);
+      const fy=P[5]*(iw/ih>cw/ch?1:cw/iw*ih/ch);   // ajuste por object-fit:cover del video
+      proj=[fy*ch/cw,0,0,0, 0,fy,0,0, 0,0,(far+near)/(near-far),-1, 0,0,2*far*near/(near-far),0];
+    }
     gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
-    draw(proj,view,t);
+    if(world){gl.uniformMatrix4fv(uM,false,mul(proj,mul(world,post)));gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
   });
 }
-function qm(a,b){return[a[0]*b[3]+a[3]*b[0]+a[1]*b[2]-a[2]*b[1], a[1]*b[3]+a[3]*b[1]+a[2]*b[0]-a[0]*b[2], a[2]*b[3]+a[3]*b[2]+a[0]*b[1]-a[1]*b[0], a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]]}
 
-$('go').onclick=async()=>{
-  const perm=window.DeviceOrientationEvent?.requestPermission?.().catch(()=>{}); // iOS: debe pedirse dentro del toque
-  try{
-    await img.decode();
-    if(await navigator.xr?.isSessionSupported('immersive-ar').catch(()=>false)) await startXR();
-    else await startCam(perm);
-  }catch(e){msg('No se pudo iniciar: '+e.message+'. El sitio debe abrirse por HTTPS y con permiso de cámara.')}
-};
+$('go').onclick=()=>img.decode().then(start).catch(e=>msg('No se pudo iniciar: '+(e?.message||e)+'. Abre el sitio por HTTPS y permite la cámara.'));
 if(!isSecureContext) msg('Abre este sitio por HTTPS para usar la cámara.');
 </script>
 </body>
